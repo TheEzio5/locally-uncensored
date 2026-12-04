@@ -1,0 +1,56 @@
+name: Build iOS IPA
+
+on:
+  workflow_dispatch: # Allows you to trigger the build manually from the Actions tab
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install frontend dependencies
+        run: npm install
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "^2.0.0"
+
+      - name: Build Tauri iOS App (unsigned)
+        run: cargo tauri ios build --target aarch64-apple-ios --no-sign
+
+      - name: Locate and Package IPA
+        run: |
+          # The build output path can vary, so we search for the .app bundle first
+          APP_PATH=$(find src-tauri/gen/apple -name "*.app" -type d | head -n 1)
+          if [ -z "$APP_PATH" ]; then
+            echo "Error: .app bundle not found"
+            exit 1
+          fi
+          echo "Found app at: $APP_PATH"
+          
+          # Create the Payload directory and copy the app into it
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          
+          # Zip the Payload folder and rename to .ipa
+          zip -r App.ipa Payload/
+          
+          # Clean up the original folder if needed
+          rm -rf Payload
+
+      - name: Upload IPA as Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Locally-Uncensored-iOS
+          path: App.ipa
