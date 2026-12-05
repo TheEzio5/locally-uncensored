@@ -24,7 +24,7 @@ jobs:
         with:
           targets: aarch64-apple-ios
 
-      - name: Install Tauri CLI (fixed version)
+      - name: Install Tauri CLI
         run: cargo install tauri-cli --version "^2.12.3" --locked
 
       - name: Verify iOS SDK is present
@@ -42,49 +42,22 @@ jobs:
       - name: Kill any stuck xcodebuild processes
         run: pkill -f xcodebuild || true
 
-      - name: Build Rust code for iOS
-        run: |
-          cd src-tauri
-          cargo build --release --target aarch64-apple-ios
-
-      - name: Archive with xcodebuild (generic destination + iOS 16.0 target)
-        run: |
-          set -e
-          cd src-tauri/gen/apple
-          
-          PROJECT=$(find . -maxdepth 2 -name "*.xcodeproj" | head -n 1)
-          if [ -z "$PROJECT" ]; then
-            echo "::error::Xcode project not found after init."
-            exit 1
-          fi
-          echo "Using project: $PROJECT"
-          
-          PROJECT_NAME=$(basename "$PROJECT" .xcodeproj)
-          SCHEME="${PROJECT_NAME}_iOS"
-          echo "Using scheme: $SCHEME"
-          
-          xcodebuild -project "$PROJECT" \
-            -scheme "$SCHEME" \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -archivePath build/locally-uncensored.xcarchive \
-            archive \
-            IPHONEOS_DEPLOYMENT_TARGET=16.0 \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO
+      - name: Build Tauri iOS App (unsigned)
+        # --no-sign produces an unsigned IPA suitable for TrollStore.
+        # --ci skips interactive prompts.
+        run: cargo tauri ios build --target aarch64 --no-sign --ci
 
       - name: Locate .app and package IPA
         run: |
           set -e
-          APP_PATH=$(find src-tauri/gen/apple/build -name "*.app" -type d | head -n 1)
+          # The .app bundle is typically found inside gen/apple/build or target.
+          APP_PATH=$(find src-tauri/gen/apple src-tauri/target -name "*.app" -type d 2>/dev/null | head -n 1)
           if [ -z "$APP_PATH" ]; then
-            echo "::error::No .app bundle found in the archive."
-            find src-tauri/gen/apple/build -type d -name "*.app" || true
+            echo "::error::No .app bundle found after tauri ios build."
             exit 1
           fi
           echo "Found app bundle at: $APP_PATH"
-          
+
           mkdir -p Payload
           cp -R "$APP_PATH" Payload/
           zip -r App.ipa Payload/
