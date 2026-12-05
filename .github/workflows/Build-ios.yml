@@ -37,29 +37,54 @@ jobs:
           rm -rf src-tauri/target/aarch64-apple-ios
 
       - name: Initialize iOS project
-        # This generates the missing src-tauri/gen/apple directory and Xcode project
         run: cargo tauri ios init --ci
 
-      - name: Build Tauri iOS App (unsigned)
-        run: cargo tauri ios build --target aarch64 --no-sign
-        continue-on-error: true
-        id: tauri_build
+      - name: Kill any stuck xcodebuild processes
+        run: pkill -f xcodebuild || true
 
-      - name: Locate and package IPA
+      - name: Build Rust code for iOS
+        run: |
+          cd src-tauri
+          cargo build --release --target aarch64-apple-ios
+
+      - name: Archive with xcodebuild (generic destination + iOS 16.0 target)
         run: |
           set -e
-          if [ ! -d "src-tauri/gen/apple" ]; then
-            echo "::error::iOS build directory not found. The build likely failed before producing output."
+          cd src-tauri/gen/apple
+          
+          PROJECT=$(find . -maxdepth 2 -name "*.xcodeproj" | head -n 1)
+          if [ -z "$PROJECT" ]; then
+            echo "::error::Xcode project not found after init."
             exit 1
           fi
+          echo "Using project: $PROJECT"
+          
+          PROJECT_NAME=$(basename "$PROJECT" .xcodeproj)
+          SCHEME="${PROJECT_NAME}_iOS"
+          echo "Using scheme: $SCHEME"
+          
+          xcodebuild -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/locally-uncensored.xcarchive \
+            archive \
+            IPHONEOS_DEPLOYMENT_TARGET=16.0 \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO
 
-          APP_PATH=$(find src-tauri/gen/apple -name "*.app" -type d | head -n 1)
+      - name: Locate .app and package IPA
+        run: |
+          set -e
+          APP_PATH=$(find src-tauri/gen/apple/build -name "*.app" -type d | head -n 1)
           if [ -z "$APP_PATH" ]; then
-            echo "::error::No .app bundle found. Build failed."
+            echo "::error::No .app bundle found in the archive."
+            find src-tauri/gen/apple/build -type d -name "*.app" || true
             exit 1
           fi
           echo "Found app bundle at: $APP_PATH"
-
+          
           mkdir -p Payload
           cp -R "$APP_PATH" Payload/
           zip -r App.ipa Payload/
