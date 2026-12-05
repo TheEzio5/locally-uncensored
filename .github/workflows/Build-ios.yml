@@ -1,11 +1,10 @@
 name: Build iOS IPA
 
 on:
-  workflow_dispatch: # Manual trigger from the Actions tab
+  workflow_dispatch:
 
 jobs:
   build:
-    # Using macos-latest arm64; swap to macos-15-intel if you keep hitting queue issues
     runs-on: macos-latest
 
     steps:
@@ -26,23 +25,22 @@ jobs:
           targets: aarch64-apple-ios
 
       - name: Install Tauri CLI (fixed version)
-        # ^2.12.3 includes the fix for the "Abort trap: 6" crash in xcode-script
         run: cargo install tauri-cli --version "^2.12.3" --locked
 
       - name: Verify iOS SDK is present
         run: xcrun --sdk iphoneos --show-sdk-path
 
       - name: Clear stale build artifacts
-        # Wipes DerivedData and previously generated iOS project to avoid the xcode-script crash
         run: |
           rm -rf ~/Library/Developer/Xcode/DerivedData
           rm -rf src-tauri/gen/apple
           rm -rf src-tauri/target/aarch64-apple-ios
 
+      - name: Initialize iOS project
+        # This generates the missing src-tauri/gen/apple directory and Xcode project
+        run: cargo tauri ios init --ci
+
       - name: Build Tauri iOS App (unsigned)
-        # --target aarch64 (not the full Rust triple) is the correct v2 syntax
-        # continue-on-error so a cargo-deny audit failure doesn't kill the whole job;
-        # the next step checks whether a .app was actually produced.
         run: cargo tauri ios build --target aarch64 --no-sign
         continue-on-error: true
         id: tauri_build
@@ -57,8 +55,7 @@ jobs:
 
           APP_PATH=$(find src-tauri/gen/apple -name "*.app" -type d | head -n 1)
           if [ -z "$APP_PATH" ]; then
-            echo "::error::No .app bundle found. Build probably failed at the cargo-deny audit step."
-            echo "Check the project's tauri.conf.json for a beforeBuildCommand that runs 'cargo deny' or 'cargo audit'."
+            echo "::error::No .app bundle found. Build failed."
             exit 1
           fi
           echo "Found app bundle at: $APP_PATH"
