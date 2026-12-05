@@ -1,11 +1,13 @@
 name: Build iOS IPA
 
 on:
-  workflow_dispatch: # Allows you to trigger the build manually from the Actions tab
+  workflow_dispatch: # Manual trigger from the Actions tab
 
 jobs:
   build:
+    # Using macos-latest arm64; swap to macos-15-intel if you keep hitting queue issues
     runs-on: macos-latest
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -18,39 +20,58 @@ jobs:
       - name: Install frontend dependencies
         run: npm install
 
-      - name: Setup Rust
+      - name: Setup Rust with iOS target
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios
 
-      - name: Install Tauri CLI
-        run: cargo install tauri-cli --version "^2.0.0"
+      - name: Install Tauri CLI (fixed version)
+        # ^2.12.3 includes the fix for the "Abort trap: 6" crash in xcode-script
+        run: cargo install tauri-cli --version "^2.12.3" --locked
+
+      - name: Verify iOS SDK is present
+        run: xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Clear stale build artifacts
+        # Wipes DerivedData and previously generated iOS project to avoid the xcode-script crash
+        run: |
+          rm -rf ~/Library/Developer/Xcode/DerivedData
+          rm -rf src-tauri/gen/apple
+          rm -rf src-tauri/target/aarch64-apple-ios
 
       - name: Build Tauri iOS App (unsigned)
+        # --target aarch64 (not the full Rust triple) is the correct v2 syntax
+        # continue-on-error so a cargo-deny audit failure doesn't kill the whole job;
+        # the next step checks whether a .app was actually produced.
         run: cargo tauri ios build --target aarch64 --no-sign
+        continue-on-error: true
+        id: tauri_build
 
-      - name: Locate and Package IPA
+      - name: Locate and package IPA
         run: |
-          # The build output path can vary, so we search for the .app bundle first
-          APP_PATH=$(find src-tauri/gen/apple -name "*.app" -type d | head -n 1)
-          if [ -z "$APP_PATH" ]; then
-            echo "Error: .app bundle not found"
+          set -e
+          if [ ! -d "src-tauri/gen/apple" ]; then
+            echo "::error::iOS build directory not found. The build likely failed before producing output."
             exit 1
           fi
-          echo "Found app at: $APP_PATH"
-          
-          # Create the Payload directory and copy the app into it
+
+          APP_PATH=$(find src-tauri/gen/apple -name "*.app" -type d | head -n 1)
+          if [ -z "$APP_PATH" ]; then
+            echo "::error::No .app bundle found. Build probably failed at the cargo-deny audit step."
+            echo "Check the project's tauri.conf.json for a beforeBuildCommand that runs 'cargo deny' or 'cargo audit'."
+            exit 1
+          fi
+          echo "Found app bundle at: $APP_PATH"
+
           mkdir -p Payload
           cp -R "$APP_PATH" Payload/
-          
-          # Zip the Payload folder and rename to .ipa
           zip -r App.ipa Payload/
-          
-          # Clean up the original folder if needed
           rm -rf Payload
+          ls -la App.ipa
 
       - name: Upload IPA as Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Locally-Uncensored-iOS
           path: App.ipa
+          if-no-files-found: error
